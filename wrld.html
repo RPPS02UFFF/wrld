@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Conquista il mondo</title>
+<link href="https://fonts.googleapis.com/css2?family=Alegreya+Sans:wght@400;700&family=Alegreya+SC:wght@700&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#f1ead2;--ink:#14303b;--sea:#3d7f94;--land:#ded3ae}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#10262f;--ink:#eee6cc;--sea:#1c4656;--land:#a99f7e}}
+*{box-sizing:border-box}
+body{margin:0;height:100dvh;display:flex;flex-direction:column;background:var(--bg);color:var(--ink);font:16px "Alegreya Sans",sans-serif}
+#top,#panel{padding:8px;display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+svg{flex:1;min-height:0;width:100%;background:var(--sea);touch-action:none}
+path{fill:var(--land);stroke:#14303b;stroke-width:.5;vector-effect:non-scaling-stroke;cursor:pointer}
+button,input{font:inherit;padding:8px 12px;border-radius:6px;border:2px solid var(--ink);background:var(--bg);color:var(--ink)}
+.chip{padding:2px 8px;border-radius:4px;color:#fff;font-size:14px}
+#log{width:100%;font-size:14px;max-height:4.2em;overflow:auto}
+h1{font:700 22px "Alegreya SC",serif;margin:0;width:100%}
+#roll{position:fixed;inset:0;display:none;place-content:center;text-align:center;background:#10262fee;color:#fff;font:700 34px "Alegreya SC",serif;white-space:pre-line;z-index:2}
+</style>
+</head>
+<body>
+<div id="top"></div>
+<svg id="map" viewBox="0 0 1000 520"><g></g></svg>
+<div id="panel">Carico il mondo…</div>
+<div id="roll"></div>
+<script src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/topojson-client@3.1.0/dist/topojson-client.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+const COL=['#c8374d','#2469b3','#c77700','#2f8a3e','#7b46b8'], COSTO=20, BONUS=5, LIBERI=3;
+const $=id=>document.getElementById(id);
+let names=[], adj=[], paths, S, V, me=0, host=false, conns=[], link, rolled=false;
+
+async function load(){
+  const w=await (await fetch('https://cdn.jsdelivr.net/npm/world-atlas@2.0.2/countries-110m.json')).json();
+  const o=w.objects.countries;
+  o.geometries=o.geometries.filter(g=>g.properties.name!=='Antarctica');
+  const F=topojson.feature(w,o);
+  names=F.features.map(f=>f.properties.name);
+  adj=topojson.neighbors(o.geometries).map(a=>new Set(a));
+  const join=(a,b)=>{if(a>=0&&b>=0){adj[a].add(b);adj[b].add(a)}};
+  const C=F.features.map(d3.geoCentroid);
+  C.forEach((c,i)=>d3.range(C.length).filter(j=>j!==i).sort((a,b)=>d3.geoDistance(c,C[a])-d3.geoDistance(c,C[b])).slice(0,3).forEach(j=>join(i,j)));
+  [['Brazil','Senegal'],['Greenland','Iceland'],['Russia','United States of America'],['Australia','Indonesia']].forEach(([a,b])=>join(names.indexOf(a),names.indexOf(b)));
+  const P=d3.geoPath(d3.geoNaturalEarth1().fitSize([1000,520],F));
+  paths=d3.select('g').selectAll('path').data(F.features).join('path').attr('d',P).on('click',(e,f)=>act({t:'tap',id:F.features.indexOf(f)}));
+  paths.append('title').text(f=>f.properties.name);
+  d3.select('svg').call(d3.zoom().scaleExtent([1,12]).on('zoom',e=>d3.select('g').attr('transform',e.transform)));
+  menu();
+}
+function menu(){
+  $('panel').innerHTML='<h1>Conquista il mondo</h1><input id="nm" placeholder="Il tuo nome" maxlength="12"><button onclick="create()">Crea stanza</button><input id="cd" placeholder="Codice" size="6"><button onclick="enter()">Entra</button>';
+}
+const clean=n=>String(n||'Giocatore').replace(/[<>&"']/g,'').slice(0,12);
+const player=n=>({n:clean(n),pts:0,army:0,fab:0,dead:false});
+function create(){
+  const code=Math.random().toString(36).slice(2,6).toUpperCase();
+  const n=$('nm').value;
+  $('panel').textContent='Creo la stanza…';
+  new Peer('conquista-'+code).on('open',()=>{
+    host=true;
+    S={code,phase:'lobby',p:[player(n)],own:{},order:[],turn:0,ally:[],log:[]};
+    sync();
+  }).on('connection',c=>{
+    c.on('data',m=>{
+      if(m.t==='join'){
+        if(S.phase!=='lobby'||S.p.length>=5)return c.close();
+        conns[S.p.length]=c; c.who=S.p.length; S.p.push(player(m.n)); sync();
+      } else if(c.who) apply(c.who,m);
+    });
+    c.on('close',()=>{
+      if(!c.who)return;
+      say(S.p[c.who].n+' si è disconnesso');
+      S.p[c.who].dead=true;
+      if(S.phase==='play'&&(cur()===c.who||S.atk?.d===c.who))next();
+      if(S.phase==='pick')start();
+      sync();
+    });
+  }).on('error',e=>alert('Errore di rete: '+e.type));
+}
+function enter(){
+  const n=$('nm').value, code=$('cd').value.trim().toUpperCase(), peer=new Peer();
+  $('panel').textContent='Mi collego…';
+  peer.on('open',()=>{
+    link=peer.connect('conquista-'+code,{reliable:true});
+    link.on('open',()=>link.send({t:'join',n}));
+    link.on('data',d=>{me=d.me;render(d.s)});
+    link.on('close',()=>$('panel').textContent='Collegamento chiuso. Ricarica la pagina.');
+  }).on('error',()=>{alert('Stanza non trovata');menu()});
+}
+function act(m){ if(host)apply(0,m); else link?.send(m) }
+function sync(){
+  const view=i=>({...S,p:S.p.map((p,j)=>({...p,army:i===j?p.army:null}))});
+  conns.forEach((c,i)=>c.open&&c.send({s:view(i),me:i}));
+  render(view(0));
+}
+const say=t=>S.log.unshift(t);
+const cur=()=>S.order[S.turn];
+const key=(a,b)=>[a,b].sort().join('-');
+const mine=i=>Object.keys(S.own).filter(k=>S.own[k]===i).map(Number);
+function start(){
+  if(!S.p.every((p,i)=>p.dead||mine(i).length))return;
+  S.order=d3.shuffle(d3.range(S.p.length).filter(i=>!S.p[i].dead));
+  S.phase='play'; S.turn=-1; next();
+}
+function next(){
+  S.mode=null; S.free=0; S.atk=S.offer=null;
+  const vivi=S.p.filter(p=>!p.dead);
+  if(vivi.length<2){S.phase='end';say('Vince '+(vivi[0]?.n||'nessuno'));return}
+  do S.turn=(S.turn+1)%S.order.length; while(S.p[cur()].dead);
+  const p=S.p[cur()]; p.pts+=15+p.fab*BONUS;
+}
+function lose(l,w,q,first){
+  const t=mine(l).sort((a,b)=>(b===first)-(a===first));
+  const n=Math.max(1,Math.round(t.length*q));
+  t.slice(0,n).forEach(k=>S.own[k]=w);
+  say(S.p[l].n+' cede '+Math.min(n,t.length)+' territori');
+  if(!mine(l).length){S.p[l].dead=true;say(S.p[l].n+' è eliminato')}
+}
+function apply(i,m){
+  const p=S.p[i];
+  if(m.t==='go'&&i===0&&S.p.length>1){S.phase='pick'}
+  else if(S.phase==='pick'){
+    if(m.t!=='tap'||mine(i).length||m.id in S.own)return;
+    S.own[m.id]=i; start();
+  } else if(S.phase!=='play'||p.dead)return;
+  else if(m.t==='reply'&&S.offer?.b===i){
+    const o=S.offer; S.offer=null;
+    if(m.ok){S.ally.push(key(o.a,o.b));say('Alleanza tra '+S.p[o.a].n+' e '+p.n);if(o.war)next()}
+    else {say(p.n+' rifiuta l’alleanza'); if(o.war&&S.atk)S.atk.noAlly=true}
+  } else if(m.t==='def'&&S.atk?.d===i&&!S.offer){
+    const {a,id}=S.atk, A=S.p[a];
+    if(m.c==='ally'){ if(S.atk.noAlly)return; S.offer={a:i,b:a,war:true} }
+    else if(m.c==='surrender'){say(p.n+' si arrende');p.army=Math.floor(p.army*.85);lose(i,a,.3,id);next()}
+    else {
+      const w=A.army>p.army?a:i, l=w===a?i:a;
+      say('Battaglia: '+A.n+' '+A.army+' contro '+p.n+' '+p.army+'. Vince '+S.p[w].n);
+      S.p[w].army=Math.floor(S.p[w].army*.5); S.p[l].army=Math.floor(S.p[l].army*.25);
+      lose(l,w,.25,l===i?id:null); next();
+    }
+  } else if(i!==cur()||S.atk)return;
+  else if(m.t==='fab'&&S.mode!=='free'&&p.pts>=COSTO){p.pts-=COSTO;p.fab++;S.mode='build'}
+  else if(m.t==='army'&&S.mode!=='free'&&p.pts){p.army+=p.pts;p.pts=0;S.mode='build'}
+  else if(m.t==='end')next();
+  else if(m.t==='ally'&&m.j!==i&&S.p[m.j]){
+    const k=key(i,m.j);
+    if(S.ally.includes(k)){S.ally=S.ally.filter(x=>x!==k);say(p.n+' rompe l’alleanza con '+S.p[m.j].n)}
+    else S.offer={a:i,b:m.j};
+  } else if(m.t==='tap'){
+    const o=S.own[m.id];
+    if(!mine(i).some(t=>adj[t].has(m.id))||o===i)return;
+    if(o===undefined){
+      if(S.mode==='build')return;
+      S.own[m.id]=i; S.mode='free'; if(++S.free>=LIBERI)next();
+    } else {
+      if(S.mode||!p.army||S.ally.includes(key(i,o)))return;
+      S.offer=null; S.atk={a:i,d:o,id:m.id}; say(p.n+' attacca '+names[m.id]);
+    }
+  } else return;
+  sync();
+}
+const btn=(t,m,off)=>`<button ${off?'disabled':''} onclick='act(${JSON.stringify(m)})'>${t}</button>`;
+function render(v){
+  V=v;
+  paths.style('fill',(f,k)=>v.own[k]===undefined?null:COL[v.own[k]]);
+  $('top').innerHTML=v.p.map((p,i)=>`<span class="chip" style="background:${COL[i]};opacity:${p.dead?.4:1}">${v.order[v.turn]===i?'▶ ':''}${p.n}${i===me?' (tu)':''} · 🏭${p.fab} · ⚔️${p.army??'?'}${v.ally.includes(key(i,me))?' 🤝':''}</span>`).join('');
+  const P=v.p[me], o=v.offer, a=v.atk, turno=v.order[v.turn]===me;
+  let h='';
+  if(v.phase==='lobby')h=`<h1>Stanza ${v.code}</h1>${v.p.length}/5 giocatori `+(host?btn('Inizia',{t:'go'},v.p.length<2):'In attesa che parta…');
+  else if(v.phase==='pick')h=Object.values(v.own).includes(me)?'Aspetta gli altri…':'Tocca il territorio da cui vuoi partire';
+  else if(v.phase==='end')h='<h1>Partita finita</h1>';
+  else if(o?.b===me)h=v.p[o.a].n+' propone un’alleanza '+btn('Accetta',{t:'reply',ok:true})+btn('Rifiuta',{t:'reply',ok:false});
+  else if(a?.d===me&&!o)h=`${v.p[a.a].n} ti attacca! La tua forza: ${P.army} `+btn('Combatti',{t:'def',c:'fight'})+btn('Arrenditi',{t:'def',c:'surrender'})+btn('Proponi alleanza',{t:'def',c:'ally'},a.noAlly);
+  else if(turno&&!a&&!P.dead)h=`<b>Tocca a te: ${P.pts} punti</b> `+btn(`Fabbrica (${COSTO})`,{t:'fab'},v.mode==='free'||P.pts<COSTO)+btn('Arruola esercito',{t:'army'},v.mode==='free'||!P.pts)+btn('Fine turno',{t:'end'})+v.p.map((p,j)=>j!==me&&!p.dead?btn((v.ally.includes(key(me,j))?'Rompi con ':'Alleati con ')+p.n,{t:'ally',j}):'').join('')+`<small>Oppure tocca un vicino libero (${LIBERI-v.free} rimasti) o nemico per attaccare.</small>`;
+  else h=a?'Battaglia in corso…':'Turno di '+v.p[v.order[v.turn]].n;
+  $('panel').innerHTML=h+`<div id="log">${v.log.join('<br>')}</div>`;
+  if(v.phase==='play'&&!rolled){
+    rolled=true;
+    const r=$('roll'); r.style.display='grid';
+    let k=0; const t=setInterval(()=>{
+      r.textContent='Chi inizia?\n'+v.p[v.order[k%v.order.length]].n;
+      if(++k>18){clearInterval(t);r.textContent='Ordine dei turni\n'+v.order.map((i,n)=>n+1+'. '+v.p[i].n).join('\n');setTimeout(()=>r.style.display='none',2500)}
+    },120);
+  }
+}
+load().catch(()=>$('panel').textContent='Mappa non caricata: apri il gioco dal sito pubblicato (es. GitHub Pages).');
+</script>
+</body>
+</html>
