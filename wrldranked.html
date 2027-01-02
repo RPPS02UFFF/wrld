@@ -1,0 +1,396 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>WRLD</title>
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@600;700&family=Orbitron:wght@800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--c:#38e8ff;--ink:#eafcff}
+*{box-sizing:border-box}
+body{margin:0;overflow:hidden;color:var(--ink);font:600 17px "Chakra Petch",sans-serif;background:linear-gradient(#38e8ff14 1px,transparent 1px) 0 0/32px 32px,linear-gradient(90deg,#38e8ff14 1px,transparent 1px) 0 0/32px 32px,#040a18}
+svg{position:fixed;inset:0;width:100%;height:100%;touch-action:none}
+path{fill:#17335c;stroke:var(--c);stroke-width:.6;vector-effect:non-scaling-stroke;cursor:pointer}
+path.ok{stroke:#fff;stroke-width:3;animation:p .6s infinite alternate}
+@keyframes p{to{fill-opacity:.25}}
+.box{background:#071428f2;border:2px solid var(--c);box-shadow:0 0 18px #38e8ff66;border-radius:4px 16px}
+button,input{font:inherit;color:var(--ink);background:#0b2344;border:2px solid var(--c);border-radius:4px 12px;padding:11px 14px;text-align:left;box-shadow:0 0 10px #38e8ff44}
+button:disabled{opacity:.35}
+#menu{position:fixed;z-index:1;top:calc(8px + env(safe-area-inset-top));left:8px;display:flex;flex-direction:column;gap:7px;max-width:72vw;max-height:62vh;overflow:auto}
+#bar{position:fixed;left:8px;right:8px;bottom:calc(8px + env(safe-area-inset-bottom));text-align:center}
+#hint{padding:10px;margin-bottom:6px;font-size:20px}
+#who{display:flex;gap:4px;flex-wrap:wrap;justify-content:center}
+.pl{padding:4px 8px;background:#071428f2;border-left:8px solid;font-size:14px}
+.full{position:fixed;inset:0;display:none;place-content:center;justify-items:center;gap:12px;background:#02060fd9;padding:16px;text-align:center;z-index:2;overflow:auto}
+#fx{z-index:3}
+.card{padding:22px;display:grid;gap:12px;width:min(360px,92vw)}
+.card button{text-align:center}
+h1,.big{font:800 26px Orbitron,sans-serif;margin:0;text-shadow:0 0 14px var(--c);white-space:pre-line}
+.num{font:800 64px Orbitron,sans-serif}
+path.haz{fill:url(#hz)!important}
+path.boom{fill:#3a0d05!important;stroke:#ff6a00}
+.lb{font-size:4.5px;fill:#fff;text-anchor:middle;pointer-events:none;paint-order:stroke;stroke:#000;stroke-width:.2em}
+.st{text-anchor:middle;pointer-events:none}
+#gear{position:fixed;z-index:1;right:8px;top:calc(8px + env(safe-area-inset-top))}
+</style>
+</head>
+<body>
+<svg id="map" viewBox="0 0 1000 520"><defs><pattern id="hz" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#ffd400"/><rect width="3" height="6" fill="#111"/></pattern></defs><g></g></svg>
+<button id="gear" onclick="gear()">⚙️</button>
+<div id="menu"></div>
+<div id="bar"><div id="hint" class="box" hidden></div><div id="who"></div></div>
+<div id="modal" class="full"></div>
+<div id="fx" class="full"></div>
+<script src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/topojson-client@3.1.0/dist/topojson-client.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+const COL=['#e8235a','#0090e0','#d98e00','#18a94f','#8a3ffc'];
+// icona, nome, esercito(1) o industria(0), bonus, costo base
+const B={acc:['⛺','Accampamento',1,5,10],pol:['🎯','Poligono di tiro',1,10,18],art:['💣','Artificieri',1,20,32],mag:['📦','Magazzino',0,5,12],fab:['🏭','Fabbrica',0,10,22],lab:['🧪','Laboratorio',0,20,40]};
+Object.assign(B,{jug:['🦾','Juggernaut',1,40,55],hi:['🛰️','Fabbrica High Tech',0,40,75]});
+const PERM={auto:['💥','Autodistruzione',100],rip:['♻️','Ripristino di fabbrica',150],vita:['🛟','Salva vita (10%)',200]};
+const AB={soldi:['💰','Rifornimenti +30 ⚡'],reclute:['🪖','Reclute +15 esercito'],scudo:['🛡️','Scudo fino al tuo prossimo turno'],spia:['🕵️','Spia: vedi gli eserciti in questo turno']};
+COL[9]='#aab4c4';
+let ISLE=-1,ZA=-1,tk=Math.random().toString(36).slice(2);
+try{tk=localStorage.tk||=tk}catch{}
+const $=id=>document.getElementById(id);
+const clean=n=>String(n||'Giocatore').replace(/[<>&"']/g,'').slice(0,12);
+const player=n=>({n:clean(n),pts:0,army:0,inc:0,at:0,ab:[],b:{},perm:{},conq:0,wins:0,dead:false});
+const price=(p,k)=>Math.round(B[k][4]*(1+(p.b[k]||0)*.5));
+const key=(a,b)=>[a,b].sort().join('-');
+let names=[],adj=[],paths,S,V,me=0,host=false,conns=[],link,ui=null,turnNo=0,seen=0,queue=[],busy=false;
+const mine=(i,o=S.own)=>Object.keys(o).filter(k=>o[k]===i).map(Number);
+const near=(i,id)=>id===ISLE?S.isle:mine(i).some(t=>adj[t].has(id));
+const cur=()=>S.order[S.turn];
+const say=txt=>S.ev.push({id:++S.n,txt});
+
+async function load(){
+  const w=await (await fetch('https://cdn.jsdelivr.net/npm/world-atlas@2.0.2/countries-110m.json')).json();
+  const o=w.objects.countries;
+  o.geometries=o.geometries.filter(g=>g.properties.name!=='Antarctica');
+  const F=topojson.feature(w,o), en=F.features.map(f=>f.properties.name);
+  const dn=new Intl.DisplayNames(['it'],{type:'region'});
+  names=F.features.map(f=>{try{const r=new Intl.Locale('und-'+f.id).region,n=dn.of(r);if(n!==r)return n}catch{}return f.properties.name});
+  adj=topojson.neighbors(o.geometries).map(a=>new Set(a));
+  const join=(a,b)=>{if(a>=0&&b>=0){adj[a].add(b);adj[b].add(a)}};
+  const C=F.features.map(d3.geoCentroid);
+  C.forEach((c,i)=>d3.range(C.length).filter(j=>j!==i).sort((a,b)=>d3.geoDistance(c,C[a])-d3.geoDistance(c,C[b])).slice(0,3).forEach(j=>join(i,j)));
+  [['Brazil','Senegal'],['Greenland','Iceland'],['Russia','United States of America'],['Australia','Indonesia']].forEach(([a,b])=>join(en.indexOf(a),en.indexOf(b)));
+  ISLE=names.length;ZA=en.indexOf('South Africa');names.push('Isola Burkina');adj.push(new Set());
+  F.features.push({type:'Feature',properties:{},geometry:d3.geoCircle().center([-140,0]).radius(5)()});
+  ['United States of America','Mexico','Peru'].forEach(n=>join(ISLE,en.indexOf(n)));
+  const P=d3.geoPath(d3.geoNaturalEarth1().fitSize([1000,520],F));
+  paths=d3.select('g').selectAll('path').data(F.features).join('path').attr('d',P).on('click',(e,f)=>tap(F.features.indexOf(f)));
+  F.features.forEach((f,k)=>{
+    let g=f.geometry;
+    if(g.type==='MultiPolygon')g={type:'Polygon',coordinates:d3.greatest(g.coordinates,c=>d3.geoArea({type:'Polygon',coordinates:c}))};
+    const [x,y]=P.centroid(g),[[x0,y0],[x1,y1]]=P.bounds(g),z=Math.max(.3,Math.min(9,(x1-x0)*.8/(names[k].length*.6),(y1-y0)*.3));
+    const put=(c,dy)=>d3.select('g').append('text').datum(k).attr('class',c).attr('x',x).attr('y',y+dy).style('font-size',z+'px');
+    put('lb',0).text(names[k]);put('st',z*1.2);
+  });
+  d3.select('svg').call(d3.zoom().scaleExtent([1,60]).on('zoom',e=>d3.select('g').attr('transform',e.transform)));
+  menu();
+}
+function modal(h){$('modal').innerHTML=h?`<div class="box card">${h}</div>`:'';$('modal').style.display=h?'grid':'none'}
+function menu(){modal('<h1>WRLD</h1>Conquista il mondo!<input id="nm" placeholder="Il tuo nome" maxlength="12"><button onclick="create()">➕ Crea stanza</button><input id="cd" placeholder="Codice stanza" maxlength="4"><button onclick="enter()">➡️ Entra</button>');try{const x=JSON.parse(localStorage.wrld);$('nm').value=x.n;$('cd').value=x.code}catch{}}
+function create(){
+  const code=Math.random().toString(36).slice(2,6).toUpperCase(), n=$('nm').value;
+  modal('Creo la stanza…');
+  new Peer('wrld-'+code).on('open',()=>{
+    host=true;
+    S={code,phase:'lobby',p:[player(n)],own:{},order:[],turn:0,tn:0,n:0,ev:[],ally:[],boom:[],round:0,st:{},ruins:{},sh:{}};
+    sync();
+  }).on('connection',c=>{
+    c.on('data',m=>{
+      if(m.t==='join'){
+        let j=S.p.findIndex((q,x)=>x&&q.tk===m.tk&&(q.off||S.phase!=='lobby'));
+        if(j<0){
+          if(S.phase!=='lobby'||S.p.length>=5)return c.close();
+          j=S.p.push(player(m.n))-1;S.p[j].tk=m.tk;
+        }
+        c.who=j;conns[j]=c;S.p[j].off=false;
+        if(S.phase==='play'&&!S.p[j].dead&&!mine(j).length)drop(j);
+        say(S.p[j].n+' è entrato!');sync();
+      } else if(c.who)apply(c.who,m);
+    });
+    c.on('close',()=>{
+      if(!c.who||conns[c.who]!==c)return;
+      const q=S.p[c.who];q.off=true;say(q.n+' si è disconnesso\npuò rientrare');
+      if(S.phase==='pick')start();
+      else if(S.phase==='play'&&[cur(),S.atk?.l,S.atk?.w,S.atk?.req?.j].includes(c.who))next();
+      sync();
+    });
+  }).on('error',e=>modal('Errore di rete: '+e.type+'<button onclick="location.reload()">Riprova</button>'));
+}
+function enter(){
+  const n=$('nm').value, code=$('cd').value.trim().toUpperCase(), peer=new Peer();
+  modal('Mi collego…');
+  peer.on('open',()=>{
+    link=peer.connect('wrld-'+code,{reliable:true});
+    link.on('open',()=>{try{localStorage.wrld=JSON.stringify({n,code})}catch{}link.send({t:'join',n,tk})});
+    link.on('data',d=>{me=d.me;render(d.s)});
+    link.on('close',()=>modal('Collegamento chiuso<button onclick="location.reload()">Ricarica</button>'));
+  }).on('error',()=>modal('Stanza non trovata<button onclick="location.reload()">Riprova</button>'));
+}
+const act=m=>host?apply(0,m):link?.send(m);
+function sync(){
+  S.ev=S.ev.slice(-8);
+  const view=i=>({...S,p:S.p.map((p,j)=>i===j?p:{...p,army:p.bluff||(S.p[i].spy?p.army:null),pts:null,ab:[],tk:0})});
+  conns.forEach((c,i)=>c.open&&c.send({s:view(i),me:i}));
+  render(view(0));
+}
+function start(){
+  if(S.phase!=='pick'||!S.p.every((p,i)=>p.dead||p.off||mine(i).length))return;
+  S.p.forEach((q,i)=>{if(q.off&&!mine(i).length)drop(i)});
+  S.order=d3.shuffle(d3.range(S.p.length).filter(i=>!S.p[i].dead));
+  S.phase='play';S.turn=-1;
+  S.ev.push({id:++S.n,roll:S.order.map(i=>S.p[i].n)});
+  next();
+}
+function next(){
+  S.atk=S.offer=null;
+  const live=d3.range(S.p.length).filter(i=>!S.p[i].dead);
+  const win=live.find(i=>mine(i).filter(k=>k!==ISLE).length===ISLE)??(live.length<2?live[0]:undefined);
+  if(win!==undefined||!live.length){S.phase='end';S.win=win;say('🏆 '+(S.p[win]?.n||'Nessuno')+'\nHA VINTO!');return}
+  const prev=S.turn;
+  do S.turn=(S.turn+1)%S.order.length;while(S.p[cur()].dead||(live.some(i=>!S.p[i].off)&&S.p[cur()].off));
+  S.p.forEach(q=>q.spy=false);
+  if(prev>=0&&S.turn<=prev)newRound();
+  const p=S.p[cur()];
+  const al=S.p.some((q,j)=>!q.dead&&S.ally.includes(key(cur(),j)));
+  p.at=al?p.at+1:0;p.pts+=income(cur());p.shield=false;p.bluff=0;S.sold=S.donated=S.sab=false;
+  Object.keys(S.sh).forEach(k=>{if(S.sh[k]===cur())delete S.sh[k]});S.tn++;
+  say('Tocca a '+p.n+'!');
+}
+function newRound(){
+  S.round++;
+  const mn=mine(9);
+  if(S.bot&&mn.length<5){
+    const k=d3.shuffle(mn.flatMap(t=>[...adj[t]])).find(x=>x!==ISLE&&S.own[x]===undefined);
+    if(k!==undefined){S.own[k]=9;say('🤖 Il Bot conquista\n'+names[k])}
+  }
+  if(S.round%2===0){S.p.forEach(q=>{if(!q.dead)q.ab.push(d3.shuffle(Object.keys(AB))[0])});say('🎁 Tutti ricevono\nun’abilità!')}
+}
+const mil=l=>(l||[]).reduce((t,k)=>t+(B[k][2]?B[k][3]:0),0);
+const room=(id,k,s=S)=>(s.st[id]||[]).filter(x=>B[x][2]===B[k][2]).length<3;
+const income=(i,s=S)=>{const m=mine(i,s.own);return 15+5*s.p[i].at+10*Math.max(0,m.length-1)+m.reduce((t,id)=>t+(s.st[id]||[]).reduce((a,k)=>a+(B[k][2]?0:B[k][3]),0),0)};
+function drop(i){let k;do k=Math.random()*ISLE|0;while(k in S.own);S.own[k]=i}
+function move(id,w){
+  const o=S.own[id],L=S.p[o],W=S.p[w],list=S.st[id]||[];
+  if(L){L.army=Math.max(0,L.army-mil(list));if(L.perm.auto){S.ruins[id+':'+o]=list;delete S.st[id]}}
+  if(W)W.army+=mil(S.st[id]);
+  S.own[id]=w;
+  const old=S.ruins[id+':'+w];
+  if(W?.perm.rip&&old){const have=(S.st[id]||=[]);old.forEach(k=>{if(room(id,k)){have.push(k);W.army+=mil([k])}});delete S.ruins[id+':'+w]}
+}
+function rank(v){
+  return v.p.map((q,i)=>({q,i,n:mine(i,v.own).length})).sort((a,b)=>(b.i===v.win)-(a.i===v.win)||b.n-a.n).map((x,r)=>`<div>${r+1}. ${x.q.n} · 🌍${x.n} · 🚩${x.q.conq} · ⚔️${x.q.wins}</div>`).join('')+'<small>🌍 paesi · 🚩 conquiste · ⚔️ battaglie vinte</small>';
+}
+function give(l,w,id){
+  move(id,w);if(S.p[w])S.p[w].conq++;
+  if(!mine(l).length){S.p[l].dead=true;say('💀 '+S.p[l].n+' è eliminato!')}
+}
+function apply(i,m){
+  const p=S.p[i];
+  if(m.t==='go'){
+    if(i||S.phase!=='lobby'||S.p.length<2)return;
+    S.phase='pick';say('Scegliete il vostro\nprimo paese!');
+  } else if(S.phase==='pick'){
+    if(m.t!=='pick'||mine(i).length||S.own[m.id]!==undefined||!names[m.id])return;
+    S.own[m.id]=i;say(p.n+' parte da\n'+names[m.id]);start();
+  } else if(S.phase!=='play'||p.dead)return;
+  else if(m.t==='acc'){
+    const a=S.atk;if(a?.req?.j!==i)return;
+    const D=S.p[a.d];
+    if(m.ok){
+      const q=Math.floor(p.army*a.req.q/100);p.army-=q;D.army+=q;say('🤝 '+p.n+' manda\nil '+a.req.q+'% delle truppe!');
+      if(D.army>=S.p[a.a].army+a.bonus){a.l=a.a;a.w=a.d;a.lost=a.from;say(D.n+' ora è più forte!')}
+    } else say(p.n+' rifiuta i rinforzi');
+    a.req=null;
+  } else if(m.t==='help'){
+    const a=S.atk,q=S.p[m.j];
+    if(!a||a.d!==i||a.l!==i||a.asked||!q||q.dead||!S.ally.includes(key(i,m.j))||![25,50,75].includes(m.q))return;
+    a.asked=true;a.req={j:m.j,q:m.q};say(p.n+' chiede rinforzi\na '+q.n);
+  } else if(m.t==='resa'||m.t==='combatti'){
+    const a=S.atk;if(!a||a.l!==i||a.req)return;
+    if(m.t==='resa'){p.army=Math.floor(p.army*.9);say('🏳️ '+p.n+' si arrende\ne perde '+names[a.lost])}
+    else{const W=S.p[a.w];p.army=Math.floor(p.army/2);W.army=Math.floor(W.army/2);say('⚔️ '+p.n+' combatte\ne perde '+names[a.lost])}
+    S.p[a.w].wins++;give(i,a.w,a.lost);next();
+  } else if(m.t==='reply'){
+    const o=S.offer;if(o?.b!==i)return;
+    S.offer=null;
+    if(m.ok){S.ally.push(key(o.a,i));say('🤝 '+S.p[o.a].n+' e '+p.n+'\nsono alleati!')}
+    else say(p.n+' rifiuta l’alleanza');
+  } else if(i!==cur()||S.atk)return;
+  else if(m.t==='code'){
+    const c=String(m.c).trim().toLowerCase();
+    if(c==='burkina'&&!S.isle){S.isle=true;say(p.n+' ha richiesto forza\nal Burkina Faso! 🏝️')}
+    else if(c==='on'&&!S.bot){const k=[ZA,...adj[ZA]].find(x=>S.own[x]===undefined);if(k===undefined)return;S.bot=true;S.own[k]=9;say('🤖 È entrato il Bot\nparte da '+names[k])}
+    else if(c==='off'&&S.bot){S.bot=false;mine(9).forEach(k=>{delete S.own[k];S.boom.push(k)});say('💥 Il Bot se ne va:\nterre esplose!')}
+    else return;
+  } else if(m.t==='sell'){
+    if(S.sold||S.own[m.id]!==i||mine(i).length<2)return;
+    p.army=Math.max(0,p.army-mil(S.st[m.id]));delete S.st[m.id];delete S.own[m.id];S.sold=true;p.pts+=100;say('👽 '+p.n+' vende agli alieni\n'+names[m.id]);
+  } else if(m.t==='use'){
+    const k=p.ab[m.n];if(!k)return;
+    p.ab.splice(m.n,1);
+    if(k==='soldi')p.pts+=30;else if(k==='reclute')p.army+=15;else if(k==='scudo')p.shield=true;else p.spy=true;
+    say(p.n+' usa un’abilità:\n'+AB[k][1]);
+  } else if(m.t==='perm'){
+    const x=PERM[m.k];if(!x||p.perm[m.k]||p.pts<x[2]||(m.k==='rip'&&!p.perm.auto))return;
+    p.pts-=x[2];p.perm[m.k]=true;say(p.n+' ottiene\n'+x[1]);
+  } else if(m.t==='don'){
+    const q=S.p[m.j];if(S.donated||!q||q.dead||!S.ally.includes(key(i,m.j)))return;
+    const a=Math.max(0,Math.min(200,p.pts,m.p|0)),e=Math.max(0,Math.min(50,p.army,m.e|0));if(!a&&!e)return;
+    p.pts-=a;q.pts+=a;p.army-=e;q.army+=e;S.donated=true;say('🎁 '+p.n+' dona a '+q.n+'\n'+a+' ⚡ e '+e+' 🪖');
+  } else if(m.t==='bluff'){
+    if(p.bluff||p.pts<30)return;
+    p.pts-=30;p.bluff=p.army*3+50;say('📢 '+p.n+' mostra i muscoli\nesercito: '+p.bluff);
+  } else if(m.t==='sab'){
+    const o=S.own[m.id],list=S.st[m.id],q=S.p[o];
+    if(S.sab||p.pts<50||o===i||!q||!list?.length||S.ally.includes(key(i,o)))return;
+    p.pts-=50;S.sab=true;
+    if(Math.random()<.5){const k=list.pop();if(B[k][2])q.army=Math.max(0,q.army-B[k][3]);say('🕶️ Sabotaggio!\n'+names[m.id]+' perde: '+B[k][1])}
+    else say('🚨 '+p.n+' ha tentato\ndi sabotare '+q.n+'!');
+  } else if(m.t==='ally'){
+    const q=S.p[m.j];if(!q||q.dead||m.j===i)return;
+    const k=key(i,m.j);
+    if(S.ally.includes(k)){S.ally=S.ally.filter(x=>x!==k);say('💔 '+p.n+' rompe\nl’alleanza con '+q.n)}
+    else if(S.round<p.traitor||S.round<q.traitor)say('Nessuno si fida\ndi un traditore…');
+    else{S.offer={a:i,b:m.j};say(p.n+' propone\nun’alleanza a '+q.n)}
+  } else if(m.t==='buy'){
+    const b=B[m.k];if(!b||p.pts<price(p,m.k)||S.own[m.id]!==i||!room(m.id,m.k))return;
+    p.pts-=price(p,m.k);p.b[m.k]=(p.b[m.k]||0)+1;(S.st[m.id]||=[]).push(m.k);
+    if(b[2])p.army+=b[3];
+    say(p.n+': SVILUPPO 🛠️\n'+b[1]+' in '+names[m.id]);next();
+  } else if(m.t==='free'){
+    if(S.own[m.id]!==undefined||!near(i,m.id))return;
+    move(m.id,i);p.conq++;say(p.n+': CONQUISTA 🚩\n'+names[m.id]);
+    if(m.id===ISLE&&!S.taken){S.taken=true;p.army+=100;p.haz=true;say('⚠️ '+p.n+' prende l’isola!\n+100 esercito')}
+    next();
+  } else if(m.t==='atk'){
+    const o=S.own[m.id],ally=S.ally.includes(key(i,o)),far=near(i,m.id)?0:100;
+    if(o===undefined||o===i||!p.army||p.pts<far||!!m.trad!==ally||S.p[o]?.shield||m.id in S.sh)return;
+    p.pts-=far;
+    if(o===9){
+      S.ev.push({id:++S.n,war:[[p.n,p.army,i],['Bot','∞',9]],txt:'Attacco fallito!'});
+      p.army=Math.floor(p.army*.9);next();sync();return;
+    }
+    const D=S.p[o];
+    if(m.trad){S.ally=S.ally.filter(x=>x!==key(i,o));p.traitor=S.round+3;say('🗡️ TRADIMENTO!\n'+p.n+' tradisce '+D.n)}
+    const force=Math.round(p.army*(m.trad?1.3:1));
+    const from=mine(i).find(t=>adj[t].has(m.id))??mine(i)[0];
+    const l=force>D.army?o:i,w=l===o?i:o;
+    say(p.n+': CONQUISTA ⚔️\nattacca '+names[m.id]);
+    S.ev.push({id:++S.n,war:[[p.n,force,i],[D.n,D.army,o]],txt:S.p[w].n+' è più forte!'});
+    S.offer=null;
+    if(l===o&&D.perm.vita&&Math.random()<.1){S.sh[m.id]=o;say('🛟 SALVA VITA!\n'+names[m.id]+' resta a '+D.n);next()}
+    else S.atk={a:i,d:o,from,l,w,lost:l===o?m.id:from,bonus:force-p.army};
+  } else if(m.t==='skip'){say(p.n+' passa il turno');next()}
+  else return;
+  sync();
+}
+function render(v){
+  V=v;
+  if(v.tn!==turnNo){turnNo=v.tn;ui=null}
+  v.ev.forEach(e=>{if(e.id>seen){seen=e.id;queue.push(e)}});
+  draw();play();
+}
+function go(x){ui=x;draw()}
+function tap(id){
+  if(V?.phase==='pick')act({t:'pick',id});
+  else if(ui==='free'||ui==='atk')act({t:ui,id});
+  else if(ui==='sell'){ui=null;act({t:'sell',id})}
+  else if(ui==='trad')act({t:'atk',id,trad:true});
+  else if(ui==='sab'){ui=null;act({t:'sab',id})}
+  else if(ui?.startsWith('p:')){const k=ui.slice(2);ui=null;act({t:'buy',k,id})}
+}
+function gear(){
+  if(V?.phase!=='play'||V.order[V.turn]!==me||V.atk)return;
+  ui=ui==='code'?null:'code';draw();
+}
+const btn=(t,fn,off)=>`<button ${off?'disabled':''} onclick='${fn}'>${t}</button>`;
+function draw(){
+  const v=V, P=v.p[me], a=v.atk, o=v.offer;
+  const turn=v.phase==='play'&&v.order[v.turn]===me&&!a&&!P.dead;
+  const my=mine(me,v.own);
+  const ok=new Set(turn?names.map((_,k)=>k).filter(k=>{
+    const w=v.own[k];
+    if(ui==='sell')return w===me&&!v.sold&&my.length>1;
+    if(ui?.startsWith('p:'))return w===me&&room(k,ui.slice(2),v);
+    if(ui==='sab')return w!==me&&!!v.p[w]&&!!v.st[k]?.length&&!v.ally.includes(key(me,w));
+    const reach=k===ISLE?v.isle:my.some(t=>adj[t].has(k));
+    if(ui==='free')return reach&&w===undefined;
+    const hit=(reach||P.pts>=100)&&w!==undefined&&w!==me&&!(k in v.sh)&&!v.p[w]?.shield&&(k!==ISLE||v.isle);
+    return hit&&(ui==='atk'&&!v.ally.includes(key(me,w))||ui==='trad'&&v.ally.includes(key(me,w)));
+  }):[]);
+  paths.style('fill',(f,k)=>v.own[k]===undefined?null:COL[v.own[k]]).style('display',(f,k)=>k===ISLE&&!v.isle?'none':null)
+    .classed('ok',(f,k)=>ok.has(k)).classed('haz',(f,k)=>!!v.p[v.own[k]]?.haz).classed('boom',(f,k)=>v.own[k]===undefined&&v.boom.includes(k));
+  d3.selectAll('.st').text(k=>(k in v.sh?'🛡️':'')+(v.st[k]||[]).map(x=>B[x][0]).join(''));
+  d3.selectAll('.lb,.st').style('display',k=>k===ISLE&&!v.isle?'none':null);
+  let m='', h='';
+  const back=to=>btn('⬅️ Indietro',`go(${to})`);
+  if(v.phase==='pick')h=my.length?'Aspetta gli altri…':'👆 Tocca il paese da cui vuoi partire';
+  else if(v.phase==='play'){
+    h=a?'⚔️ Battaglia in corso…':'Turno di '+v.p[v.order[v.turn]].n;
+    if(turn){
+      h='TOCCA A TE! Scegli in alto a sinistra';
+      if(!ui)m=btn('🚩 CONQUISTA','go("conq")')+btn('🛠️ SVILUPPO','go("dev")')+btn('🤝 Alleanze','go("ally")')+btn('🧬 Abilità permanenti','go("perm")')+btn('🎁 Donazione','go("don")',v.donated)+btn('🎭 Bluff (30 ⚡)','act({t:"bluff"})',P.pts<30||P.bluff)+btn('🕶️ Sabotaggio (50 ⚡)','go("sab")',P.pts<50||v.sab)+(P.ab.length?btn(`🎁 Abilità (${P.ab.length})`,'go("abil")'):'')+btn('👽 Vendi terra +100','go("sell")',v.sold||my.length<2)+btn('⏭️ Passa','act({t:"skip"})');
+      else if(ui==='conq')m=btn('⚔️ Attacco','go("atk")',!P.army)+btn('🚩 Territorio di nessuno','go("free")')+btn('🗡️ Tradimento','go("trad")',!P.army)+back('null');
+      else if(ui==='atk'||ui==='free'){
+        h=!ok.size?'Nessun paese disponibile: torna indietro':ui==='atk'?'⚔️ Scegli un avversario (se lontano: 100 ⚡)':'👆 Scegli un paese libero (lampeggia)';
+        m=back('"conq"');
+      }
+      else if(ui==='perm')m=Object.entries(PERM).map(([k,x])=>btn(`${x[0]} ${x[1]}<br><small>${P.perm[k]?'✅ attiva':'costa '+x[2]+' ⚡'}${k==='rip'?' · serve Autodistruzione':''}</small>`,`act({t:"perm",k:"${k}"})`,P.perm[k]||P.pts<x[2]||(k==='rip'&&!P.perm.auto))).join('')+back('null');
+      else if(ui==='don')m='<input id="dp" type="number" placeholder="Punti (max 200)"><input id="de" type="number" placeholder="Esercito (max 50)">'+v.p.map((q,j)=>v.ally.includes(key(me,j))?btn('🎁 Dona a '+q.n,`act({t:"don",j:${j},p:+$("dp").value,e:+$("de").value});go(null)`):'').join('')+back('null');
+      else if(ui==='trad'||ui==='sab'||ui.startsWith('p:')){h=ui==='trad'?'🗡️ Scegli un paese del tuo alleato':ui==='sab'?'🕶️ Scegli un paese con strutture':'🏗️ Scegli dove costruire (max 3 + 3)';m=back('null')}
+      else if(ui==='abil')m=P.ab.map((k,n)=>btn(AB[k][0]+' '+AB[k][1],`act({t:"use",n:${n}})`)).join('')+back('null');
+      else if(ui==='sell'){h='👽 Scegli la terra da vendere';m=back('null')}
+      else if(ui==='code'){h='⚙️ Impostazioni';m='<input id="code" placeholder="Scrivi qui">'+btn('OK','act({t:"code",c:$("code").value});go(null)')+back('null')}
+      else if(ui==='dev')m=btn('🪖 MILIZIA','go("mil")')+btn('🏗️ INDUSTRIA','go("ind")')+back('null');
+      else if(ui==='ally')m=v.p.map((q,j)=>j!==me&&!q.dead?btn((v.ally.includes(key(me,j))?'💔 Rompi con ':'🤝 Proponi a ')+q.n,`act({t:"ally",j:${j}})`):'').join('')+back('null');
+      else m=Object.entries(B).filter(([k,b])=>!!b[2]===(ui==='mil')).map(([k,b])=>btn(`${b[0]} ${b[1]}<br><small>+${b[3]} ${b[2]?'esercito':'punti a turno'} · costa ${price(P,k)} ⚡</small>`,`go("p:${k}")`,P.pts<price(P,k))).join('')+back('"dev"');
+    }
+  }
+  $('menu').innerHTML=m;
+  $('hint').textContent=h;$('hint').hidden=!h;
+  $('who').innerHTML=v.p.map((q,i)=>`<div class="pl" style="border-color:${COL[i]};opacity:${q.dead?.35:1}">${v.order[v.turn]===i?'▶ ':''}${q.n}${i===me?' (tu)':''} · 🌍${mine(i,v.own).length} · 🪖${q.army??'???'}${i===me?` · ⚡${q.pts} punti potenza (+${income(i,v)})`:''}${v.ally.includes(key(me,i))?' 🤝':''}${q.shield?' 🛡️':''}</div>`).join('');
+  let d='';
+  if(v.phase==='lobby')d=`Codice stanza<div class="num">${v.code}</div>${v.p.map(q=>q.n).join(', ')} (${v.p.length}/5)`+(host?btn('▶️ INIZIA','act({t:"go"})',v.p.length<2):'<div>Attendi l’inizio…</div>');
+  else if(v.phase==='end')d=`<div class="big">🏆 ${v.p[v.win]?.n||''} ha vinto!</div>`+rank(v)+btn('Nuova partita','location.reload()');
+  else if(a&&a.l===me&&!a.req)d=`<div class="big">Sei più debole!</div>`+btn(`🏳️ Resa<br><small>perdi ${names[a.lost]} e il 10% di esercito</small>`,'act({t:"resa"})')+btn(`⚔️ Combatti<br><small>perdi ${names[a.lost]}, entrambi -50% esercito</small>`,'act({t:"combatti"})')+(a.d===me&&!a.asked?v.p.map((q,j)=>!q.dead&&v.ally.includes(key(me,j))?[25,50,75].map(x=>btn(`🤝 Chiedi il ${x}% a ${q.n}`,`act({t:"help",j:${j},q:${x}})`)).join(''):'').join(''):'');
+  else if(a?.req?.j===me)d=`<div class="big">${v.p[a.d].n} chiede il ${a.req.q}% delle tue truppe</div>`+btn('✅ Manda','act({t:"acc",ok:true})')+btn('❌ Rifiuta','act({t:"acc",ok:false})');
+  else if(o?.b===me)d=`<div class="big">${v.p[o.a].n} vuole allearsi con te</div>`+btn('✅ Accetta','act({t:"reply",ok:true})')+btn('❌ Rifiuta','act({t:"reply",ok:false})');
+  modal(d);
+}
+function count(el,to,cb){
+  const s=performance.now();
+  (function f(t){
+    const k=Math.max(0,Math.min(1,(t-s)/1600));
+    el.textContent=to==='∞'?'∞':Math.round(to*k);
+    k<1?requestAnimationFrame(f):setTimeout(cb,400);
+  })(s);
+}
+function play(){
+  if(busy||!queue.length)return;
+  busy=true;
+  const e=queue.shift(), fx=$('fx');
+  fx.style.display='grid';
+  const done=ms=>setTimeout(()=>{fx.style.display='none';busy=false;play()},ms);
+  if(e.war){
+    fx.innerHTML=e.war.map(([n,,i])=>`<div class="big" style="color:${COL[i]}">${n}</div><div class="num">0</div>`).join('<div class="big">⚔️ VS ⚔️</div>')+'<div class="big" id="res"></div>';
+    const N=fx.querySelectorAll('.num');
+    count(N[0],e.war[0][1],()=>count(N[1],e.war[1][1],()=>{$('res').textContent=e.txt;done(2200)}));
+  } else if(e.roll){
+    let k=0;
+    const t=setInterval(()=>{
+      fx.innerHTML=`<h1>Chi inizia?\n${e.roll[k%e.roll.length]}</h1>`;
+      if(++k>16){clearInterval(t);fx.innerHTML=`<h1>Ordine dei turni\n${e.roll.map((n,i)=>i+1+'. '+n).join('\n')}</h1>`;done(2500)}
+    },120);
+  } else {fx.innerHTML=`<h1>${e.txt}</h1>`;done(1800)}
+}
+load().catch(()=>modal('Mappa non caricata: apri il gioco dal tuo link GitHub Pages e ricarica.'));
+</script>
+</body>
+</html>
